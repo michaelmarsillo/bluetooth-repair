@@ -1,27 +1,16 @@
 # Bluetooth Repair for Windows
 
-I made this because the Bluetooth toggle on my Windows laptop would sometimes disappear for days. Getting my headphones back meant digging through Device Manager, messing with drivers, and restarting just to get back to what I was doing. I wanted one thing I could run the next time it happened, and I used Java because I wanted more practice with it.
+My Bluetooth toggle kept disappearing for days, and I got tired of messing with drivers just to reconnect my headphones. I made this so I could click one thing and get back to what I was doing. It was also a good excuse to get more practice with Java.
 
-## Run it when Bluetooth disappears
+## Run it
 
-Double-click **Repair Bluetooth.exe** and approve the Windows administrator prompt. Bluetooth accessories may disconnect briefly. Your saved pairings stay in place.
+1. [Download the ZIP for Windows 11 (64-bit)](https://github.com/michaelmarsillo/bluetooth-repair/releases/latest/download/bluetooth-repair-windows-x64.zip).
+2. Extract the whole ZIP, then double-click **Repair Bluetooth.exe** and approve the admin prompt. Java is included.
 
-The tool checks for a single USB Bluetooth radio on Windows 11. It rescans for missing hardware, enables a disabled radio, or restarts a detected one. It then checks the radio and starts the Bluetooth Support Service if needed. It stops if more than one USB radio is attached. If Windows still can't find the radio, a full shutdown may be needed.
+Your Bluetooth devices may disconnect for a few seconds. They stay paired. If they reconnect and Windows still asks for a restart, save your work and restart when you're ready.
 
-## Build it in VS Code
+The tool fixes one USB Bluetooth radio at a time. If Windows still can't see it after a scan, try a full shutdown.
 
-Open this folder in VS Code. With a Windows JDK 17 or later on your `PATH`, run the following in PowerShell. The first check reads the live adapter status. The tests use simulated devices and never change Bluetooth settings.
+## Build it yourself
 
-```powershell
-New-Item -ItemType Directory -Force build/classes, build/tests, build/input | Out-Null
-javac --release 17 -d build/classes BluetoothRepair.java
-java -cp build/classes BluetoothRepair --check
-javac --release 17 -cp build/classes -d build/tests BluetoothRepairTest.java
-java -cp 'build/classes;build/tests' BluetoothRepairTest
-jar --create --file build/input/BluetoothRepair.jar --main-class BluetoothRepair -C build/classes .
-jpackage --type app-image --name 'Repair Bluetooth' --input build/input --dest build/image --main-jar BluetoothRepair.jar --add-modules java.base --win-console
-```
-
-The executable is in `build/image/Repair Bluetooth`. Keep its `app` and `runtime` folders beside it. The packaged executable includes the Java runtime it needs. While developing, you can run `java -cp build/classes BluetoothRepair` to request a real repair.
-
-The tool uses [Windows PnPUtil](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax) and the built-in Bluetooth Support Service. It makes no network requests and leaves installed driver packages and paired devices in place.
+Use `build.ps1` with a Windows JDK 17+ that includes `jpackage`. It runs the simulated tests and builds a portable package. Run the `.exe` with `--check` for a read-only check of your adapter.

@@ -21,10 +21,16 @@ public final class BluetoothRepair {
     private static final Pattern RADIO_ID = Pattern.compile(
         "(?im)^\\h*[^:\\r\\n]{1,100}:\\h*(USB\\\\VID_[\\da-f]{4}&PID_[\\da-f]{4}"
             + "(?:&[a-z0-9_]+)*\\\\[a-z0-9_&.-]+)\\h*$");
+    private static final Pattern REBOOT_FLAG = Pattern.compile(
+        "(?im)^\\h*DEVPKEY_Device_IsRebootRequired\\h+\\[Boolean\\]\\h*:\\s*TRUE\\b");
 
-    record Radio(String instanceId, int status, int problem) {
+    record Radio(String instanceId, int status, int problem, boolean rebootPending) {
         boolean started() {
             return (status & DRIVER_STARTED) != 0 && problem == 0;
+        }
+
+        boolean needsRestart() {
+            return rebootPending || problem == DEVICE_NEEDS_RESTART;
         }
     }
 
@@ -54,6 +60,9 @@ public final class BluetoothRepair {
                 System.out.println(radio == null ? "No USB Bluetooth radio was found."
                     : radio.started() ? "One USB Bluetooth radio is present and started."
                     : "A USB Bluetooth radio is present. Device Manager problem code: " + radio.problem());
+                if (radio != null && radio.needsRestart()) {
+                    System.out.println("Windows is still requesting a PC restart to finish Bluetooth setup.");
+                }
                 result = radio != null && radio.started() ? 0 : 2;
             } else if (windows.isAdministrator()) {
                 pause = true;
@@ -93,7 +102,7 @@ public final class BluetoothRepair {
         if (radio == null) {
             System.out.println("Windows cannot see the USB Bluetooth radio. Scanning for hardware changes.");
             int scanExit = windows.pnp("/scan-devices");
-            if (scanExit == REBOOT_REQUIRED) return requestRestart();
+            if (scanExit == REBOOT_REQUIRED) return requestRestart(waitForRadio(windows, true));
             if (scanExit != 0) System.err.println("The hardware scan returned exit code " + scanExit + ".");
 
             radio = waitForRadio(windows, false);
@@ -104,15 +113,16 @@ public final class BluetoothRepair {
             }
         }
 
-        if (radio.problem() == DEVICE_NEEDS_RESTART) return requestRestart();
+        if (radio.needsRestart()) return requestRestart(radio);
         System.out.println("Repairing the USB Bluetooth radio. Connected accessories may disconnect briefly.");
         String action = radio.problem() == DEVICE_DISABLED ? "/enable-device" : "/restart-device";
         int result = windows.pnp(action, radio.instanceId());
-        if (result == REBOOT_REQUIRED) return requestRestart();
-        if (result != 0) System.err.println("The device command returned exit code " + result + ".");
+        if (result != 0 && result != REBOOT_REQUIRED) {
+            System.err.println("The device command returned exit code " + result + ".");
+        }
 
         radio = waitForRadio(windows, true);
-        if (radio != null && radio.problem() == DEVICE_NEEDS_RESTART) return requestRestart();
+        if (result == REBOOT_REQUIRED || (radio != null && radio.needsRestart())) return requestRestart(radio);
         if (radio == null || !radio.started()) {
             System.err.println(radio == null ? "The radio did not reappear."
                 : "The radio did not start. Device Manager problem code: " + radio.problem() + ".");
@@ -136,8 +146,11 @@ public final class BluetoothRepair {
         return radio;
     }
 
-    private static int requestRestart() {
-        System.out.println("Windows says the radio needs a PC restart. Save your work and restart when ready.");
+    private static int requestRestart(Radio radio) {
+        System.out.println(radio != null && radio.started()
+            ? "Windows reports the Bluetooth radio is running. If your devices reconnect, you can keep using Bluetooth."
+            : "Windows hasn't confirmed that the Bluetooth radio is running yet.");
+        System.out.println("Windows requested a PC restart to finish Bluetooth setup. Save your work and restart when ready.");
         return REBOOT_REQUIRED;
     }
 
@@ -152,7 +165,7 @@ public final class BluetoothRepair {
 
     static Radio readProperties(String instanceId, String properties) {
         return new Radio(instanceId, readProperty(properties, "DEVPKEY_Device_DevNodeStatus"),
-            readProperty(properties, "DEVPKEY_Device_ProblemCode"));
+            readProperty(properties, "DEVPKEY_Device_ProblemCode"), REBOOT_FLAG.matcher(properties).find());
     }
 
     private static int readProperty(String output, String name) {

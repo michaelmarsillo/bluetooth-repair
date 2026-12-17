@@ -1,3 +1,6 @@
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -17,8 +20,12 @@ public final class BluetoothRepairTest {
 
         var started = BluetoothRepair.readProperties(RADIO, STARTED);
         require(started.started(), "parse Windows' started and problem status");
-        var disabled = new BluetoothRepair.Radio(RADIO, 0, 22);
-        var restartNeeded = new BluetoothRepair.Radio(RADIO, 0, 14);
+        var disabled = new BluetoothRepair.Radio(RADIO, 0, 22, false);
+        var restartNeeded = new BluetoothRepair.Radio(RADIO, 0, 14, false);
+        var startedWithRebootPending = BluetoothRepair.readProperties(RADIO,
+            STARTED + "DEVPKEY_Device_IsRebootRequired [Boolean]:\r\n    TRUE\r\n");
+        require(startedWithRebootPending.started() && startedWithRebootPending.needsRestart(),
+            "Windows can start a radio and still request a PC restart");
         String restart = "/restart-device " + RADIO;
         String enable = "/enable-device " + RADIO;
 
@@ -30,11 +37,20 @@ public final class BluetoothRepairTest {
             List.of("/scan-devices"), 1, false, true);
         expectRepair("device already needs a PC restart", new BluetoothRepair.Radio[] {restartNeeded}, List.of(),
             List.of(), 3010, false, true);
-        expectRepair("Windows requests a restart", new BluetoothRepair.Radio[] {started}, List.of(3010),
+        String usableAfterReset = expectRepair("Windows requests a restart but the radio came back",
+            new BluetoothRepair.Radio[] {started, startedWithRebootPending}, List.of(3010),
             List.of(restart), 3010, false, true);
+        require(usableAfterReset.contains("radio is running") && usableAfterReset.contains("requested a PC restart"),
+            "explain both the working radio and the pending restart");
+        expectRepair("a running radio is already waiting for a reboot",
+            new BluetoothRepair.Radio[] {startedWithRebootPending}, List.of(), List.of(), 3010, false, true);
+        String missingAfterReset = expectRepair("Windows requests a restart and the radio is still absent",
+            new BluetoothRepair.Radio[] {started, null}, List.of(3010), List.of(restart), 3010, false, true);
+        require(missingAfterReset.contains("hasn't confirmed") && missingAfterReset.contains("requested a PC restart"),
+            "avoid reporting a successful reconnect when the radio is absent");
         expectRepair("service did not start", new BluetoothRepair.Radio[] {started}, List.of(0),
             List.of(restart), 1, true, false);
-        System.out.println("Passed 12 simulated checks. No real device or service was changed.");
+        System.out.println("Passed simulated Bluetooth repair checks. No real device or service was changed.");
     }
 
     private static void expectAmbiguous(String devices) {
@@ -46,7 +62,7 @@ public final class BluetoothRepairTest {
         throw new AssertionError("Ambiguous radio list must fail closed.");
     }
 
-    private static void expectRepair(String name, BluetoothRepair.Radio[] readings, List<Integer> exitCodes,
+    private static String expectRepair(String name, BluetoothRepair.Radio[] readings, List<Integer> exitCodes,
             List<String> expectedCommands, int expectedResult, boolean expectService, boolean serviceWorks) throws Exception {
         var exitQueue = new ArrayDeque<>(exitCodes);
         var commands = new ArrayList<String>();
@@ -67,8 +83,16 @@ public final class BluetoothRepairTest {
             public void waitForHardware() {}
         }
         var fake = new FakeWindows();
-        require(BluetoothRepair.repair(fake) == expectedResult && commands.equals(expectedCommands)
-            && fake.serviceStarts == (expectService ? 1 : 0), name);
+        var messages = new ByteArrayOutputStream();
+        PrintStream original = System.out;
+        try (var capture = new PrintStream(messages, true, StandardCharsets.UTF_8)) {
+            System.setOut(capture);
+            require(BluetoothRepair.repair(fake) == expectedResult && commands.equals(expectedCommands)
+                && fake.serviceStarts == (expectService ? 1 : 0), name);
+        } finally {
+            System.setOut(original);
+        }
+        return messages.toString(StandardCharsets.UTF_8);
     }
 
     private static void require(boolean accepted, String name) {
